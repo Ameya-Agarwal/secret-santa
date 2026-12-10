@@ -132,6 +132,8 @@ a{color:var(--berry)}
 .desk table{width:100%;border-collapse:collapse;margin-top:12px;font-size:15px}
 .desk td,.desk th{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .desk th{font-size:13px;color:var(--mut);font-weight:600}
+select{width:100%;min-height:44px;padding:8px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit;font-size:16px}
+select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 .warn{background:light-dark(#fdecef,#3a1219);color:light-dark(#7a0619,#ffc2cc);padding:10px 14px;border-radius:10px;margin-top:12px}
 @media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:6em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:5.5em;margin-inline-start:-6em;color:var(--mut)}.stack td:empty{display:none}}
 </style>
@@ -148,6 +150,15 @@ a{color:var(--berry)}
     </div>
     <div id="oWarn"></div>
     <div class="row" style="margin-top:16px"><button class="btn" id="oDraw">Draw names</button><button class="btn ghost" id="oReset" hidden>Undo the draw</button></div>
+    <h3 style="font-size:22px;margin-top:26px">Keep apart</h3>
+    <p class="muted small" style="margin:4px 0 0">Pairs here will never be drawn for each other, in either direction. Use it for couples, housemates, or last year's match.</p>
+    <form id="bForm" class="row" style="margin-top:6px">
+      <div><label for="bA">Person</label><select id="bA"></select></div>
+      <div><label for="bB">shouldn't get / give to</label><select id="bB"></select></div>
+      <button class="btn ghost" type="submit">Add rule</button>
+    </form>
+    <ul class="items" id="bList"></ul>
+    <h3 style="font-size:22px;margin-top:26px">People</h3>
     <table class="stack"><thead><tr><th>Name</th><th>Email</th><th>Wishes</th><th></th></tr></thead><tbody id="oRows"></tbody></table>
     <p style="margin-top:14px"><button class="btn ghost" id="oLock">Lock desk on this device</button></p>
     </div>
@@ -220,6 +231,10 @@ function renderOrg(){
   $('#oReset').hidden=!A.game.drawn;
   if(document.activeElement!==$('#oBudget'))$('#oBudget').value=A.game.budget||'';
   if(document.activeElement!==$('#oDate'))$('#oDate').value=A.game.date||'';
+  const nm=id=>(A.people.find(p=>p.id===id)||{}).name||'Someone';
+  const opts=A.people.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+' ('+esc(p.email)+')</option>').join('');
+  for(const sel of ['#bA','#bB']){const el=$(sel),v=el.value;el.innerHTML='<option value="">Choose…</option>'+opts;if(A.people.some(p=>p.id===v))el.value=v}
+  $('#bList').innerHTML=A.blocks.length?A.blocks.map((b,k)=>'<li><span>'+esc(nm(b[0]))+' ⟷ '+esc(nm(b[1]))+'</span><button class="x" data-k="'+k+'" aria-label="Remove rule">×</button></li>').join(''):'<li class="muted">No rules yet — anyone can get anyone.</li>';
   $('#oRows').innerHTML=A.people.map(p=>'<tr><td>'+esc(p.name)+'</td><td>'+esc(p.email)+'</td><td>'+p.wishes+'</td><td style="text-align:right;white-space:nowrap">'+(p.reset?'<span class="small muted">reset</span>':'<button class="btn ghost rp" data-id="'+esc(p.id)+'" style="min-height:36px;padding:0 12px;font-size:14px">Reset passcode</button>')+' <button class="x rm" data-id="'+esc(p.id)+'" aria-label="Remove '+esc(p.name)+'">×</button></td></tr>').join('')||'<tr><td colspan="4" class="muted">Nobody yet.</td></tr>';
 }
 async function loadAdmin(){
@@ -263,6 +278,12 @@ $('#oRows').addEventListener('click',async e=>{
   }catch(err){toast(err.message)}
   refresh();
 });
+async function saveBlocks(b){try{const r=await api('admin/blocks','PUT',{blocks:b},true);A.blocks=r.blocks;renderOrg();toast(A.game.drawn?'Rules saved. Draw again to apply them.':'Rules saved.')}catch(e){toast(e.message)}}
+$('#bForm').addEventListener('submit',e=>{e.preventDefault();const a=$('#bA').value,b=$('#bB').value;
+  if(!a||!b){toast('Pick two people.');return}if(a===b){toast('Pick two different people.');return}
+  if(A.blocks.some(x=>(x[0]===a&&x[1]===b)||(x[0]===b&&x[1]===a))){toast('That rule is already there.');return}
+  $('#bB').value='';saveBlocks([...A.blocks,[a,b]])});
+$('#bList').addEventListener('click',e=>{const b=e.target.closest('.x');if(!b)return;const l=A.blocks.slice();l.splice(+b.dataset.k,1);saveBlocks(l)});
 window.addEventListener('hashchange',renderOrg);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 setInterval(()=>{if(!document.hidden)refresh()},30000);

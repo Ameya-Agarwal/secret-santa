@@ -5,7 +5,7 @@ A small Secret Santa site for Cloudflare Pages.
 - People log in with **email + a passcode** they choose the first time.
 - Everyone writes a **wishlist** and can see everyone else's.
 - The organiser presses **Draw names**. Each person then unwraps a gift tag showing who they're buying for (name, email, live wishlist). Nobody draws themselves, and nobody but the giver can see a pairing through the site.
-- The organiser's desk (footer → *Organiser*) is unlocked with a secret key. From there you can set the budget and date, remove people, reset forgotten passcodes, and undo or redo the draw.
+- The organiser's desk (footer → *Organiser*) is unlocked with a secret key. From there you can set the budget and date, add **keep apart** rules (pairs who must never draw each other, e.g. couples), remove people, reset forgotten passcodes, and undo or redo the draw.
 
 ## Layout
 

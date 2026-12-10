@@ -46,7 +46,7 @@ function cleanWish(list) {
 async function getSettings(db) {
   const { results } = await db.prepare('SELECT k, v FROM settings').all();
   const s = Object.fromEntries(results.map(r => [r.k, r.v]));
-  return { budget: s.budget || '', date: s.date || '', drawn: s.drawn === '1', ids: JSON.parse(s.ids || '[]') };
+  return { budget: s.budget || '', date: s.date || '', drawn: s.drawn === '1', ids: JSON.parse(s.ids || '[]'), blocks: JSON.parse(s.blocks || '[]') };
 }
 const setSetting = (db, k, v) => db.prepare('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').bind(k, String(v));
 
@@ -62,6 +62,36 @@ async function currentUser(db, req) {
   return row || null;
 }
 const sessionCookie = (token, maxAge) => `ss_session=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+
+const rnd = n => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = rnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+// Returns Map giver -> receiver, or null if the "keep apart" rules make it impossible.
+// Prefers one big loop (nobody can work out their Santa by elimination); falls back to any valid draw.
+function makeDraw(ids, blocks) {
+  const bad = new Set();
+  for (const [a, b] of blocks) { bad.add(a + '|' + b); bad.add(b + '|' + a); }
+  const ok = (g, r) => g !== r && !bad.has(g + '|' + r);
+  for (let t = 0; t < 3000; t++) {
+    const loop = shuffle(ids.slice());
+    if (loop.every((g, i) => ok(g, loop[(i + 1) % loop.length]))) return new Map(loop.map((g, i) => [g, loop[(i + 1) % loop.length]]));
+  }
+  // backtracking search with random order
+  const givers = shuffle(ids.slice()), used = new Set(), out = new Map();
+  let steps = 0;
+  const go = k => {
+    if (k === givers.length) return true;
+    if (++steps > 200000) return false;
+    const g = givers[k];
+    for (const r of shuffle(ids.filter(r => !used.has(r) && ok(g, r)))) {
+      used.add(r); out.set(g, r);
+      if (go(k + 1)) return true;
+      used.delete(r); out.delete(g);
+    }
+    return false;
+  };
+  return go(0) ? out : null;
+}
 
 function staleInfo(settings, userIds) {
   const late = userIds.filter(i => !settings.ids.includes(i)).length;
@@ -174,6 +204,7 @@ async function admin(route, method, body, request, env, db) {
     return json({
       people: users.map(u => ({ id: u.id, name: u.name, email: u.email, wishes: JSON.parse(u.wish).length, reset: !!u.reset })),
       game: { budget: settings.budget, date: settings.date, drawn: settings.drawn },
+      blocks: settings.blocks.filter(([a, b]) => users.some(u => u.id === a) && users.some(u => u.id === b)),
       ...staleInfo(settings, users.map(u => u.id)),
     });
   }
@@ -184,16 +215,27 @@ async function admin(route, method, body, request, env, db) {
     return json({ ok: true });
   }
 
+  if (route === 'admin/blocks' && method === 'PUT') {
+    const ids = new Set((await loadAll()).map(u => u.id));
+    const seen = new Set(), blocks = [];
+    for (const pair of Array.isArray(body.blocks) ? body.blocks.slice(0, 200) : []) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue;
+      const [a, b] = pair.map(String).sort();
+      if (a === b || !ids.has(a) || !ids.has(b) || seen.has(a + '|' + b)) continue;
+      seen.add(a + '|' + b); blocks.push([a, b]);
+    }
+    await setSetting(db, 'blocks', JSON.stringify(blocks)).run();
+    return json({ ok: true, blocks });
+  }
+
   if (route === 'admin/draw' && method === 'POST') {
     const ids = (await loadAll()).map(u => u.id);
     if (ids.length < 3) return err('You need at least 3 people to draw names.');
-    // Fisher–Yates shuffle with crypto randomness, then each person gives to the next: one big loop, nobody draws themselves.
-    for (let i = ids.length - 1; i > 0; i--) {
-      const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1);
-      [ids[i], ids[j]] = [ids[j], ids[i]];
-    }
+    const { blocks } = await getSettings(db);
+    const pairs = makeDraw(ids, blocks.filter(([a, b]) => ids.includes(a) && ids.includes(b)));
+    if (!pairs) return err('No draw is possible with these "keep apart" rules. Remove one or two and try again.');
     const stmts = [db.prepare('DELETE FROM assignments')];
-    ids.forEach((g, i) => stmts.push(db.prepare('INSERT INTO assignments (giver, receiver) VALUES (?, ?)').bind(g, ids[(i + 1) % ids.length])));
+    for (const [g, r] of pairs) stmts.push(db.prepare('INSERT INTO assignments (giver, receiver) VALUES (?, ?)').bind(g, r));
     stmts.push(setSetting(db, 'drawn', '1'), setSetting(db, 'ids', JSON.stringify(ids)));
     await db.batch(stmts);
     return json({ ok: true, count: ids.length });
