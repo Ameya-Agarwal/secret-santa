@@ -150,6 +150,7 @@ select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
     </div>
     <div id="oWarn"></div>
     <div class="row" style="margin-top:16px"><button class="btn" id="oDraw">Draw names</button><button class="btn ghost" id="oReset" hidden>Undo the draw</button></div>
+    <div id="mailBox" style="margin-top:14px"><p class="small muted" id="mailInfo" style="margin:0 0 8px"></p><div class="row" id="mailBtns" hidden><button class="btn ghost" id="mRetry">Retry unsent emails</button><button class="btn ghost" id="mAll">Email everyone again</button></div></div>
     <h3 style="font-size:22px;margin-top:26px">Keep apart</h3>
     <p class="muted small" style="margin:4px 0 0">Pairs here will never be drawn for each other, in either direction. Use it for couples, housemates, or last year's match.</p>
     <form id="bForm" class="row" style="margin-top:6px">
@@ -159,7 +160,7 @@ select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
     </form>
     <ul class="items" id="bList"></ul>
     <h3 style="font-size:22px;margin-top:26px">People</h3>
-    <table class="stack"><thead><tr><th>Name</th><th>Email</th><th>Wishes</th><th></th></tr></thead><tbody id="oRows"></tbody></table>
+    <table class="stack"><thead><tr><th>Name</th><th>Email</th><th>Wishes</th><th>Email</th><th></th></tr></thead><tbody id="oRows"></tbody></table>
     <p style="margin-top:14px"><button class="btn ghost" id="oLock">Lock desk on this device</button></p>
     </div>
   </div>
@@ -229,13 +230,15 @@ function renderOrg(){
   $('#oWarn').innerHTML=w?'<div class="warn">'+esc(w)+'</div>':'';
   const d=$('#oDraw');d.disabled=n<3||busy;if(!d.dataset.armed)d.textContent=A.game.drawn?'Draw again':'Draw names';
   $('#oReset').hidden=!A.game.drawn;
+  $('#mailInfo').textContent=A.mailOn?(A.game.drawn?'Everyone is emailed their match when you draw. You can resend below.':'When you draw, everyone gets an email with their match.'):'Emails are off. Add MAIL_WEBHOOK_URL and MAIL_WEBHOOK_SECRET in Cloudflare to email people their match (see the README).';
+  $('#mailBtns').hidden=!(A.mailOn&&A.game.drawn);
   if(document.activeElement!==$('#oBudget'))$('#oBudget').value=A.game.budget||'';
   if(document.activeElement!==$('#oDate'))$('#oDate').value=A.game.date||'';
   const nm=id=>(A.people.find(p=>p.id===id)||{}).name||'Someone';
   const opts=A.people.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+' ('+esc(p.email)+')</option>').join('');
   for(const sel of ['#bA','#bB']){const el=$(sel),v=el.value;el.innerHTML='<option value="">Choose…</option>'+opts;if(A.people.some(p=>p.id===v))el.value=v}
   $('#bList').innerHTML=A.blocks.length?A.blocks.map((b,k)=>'<li><span>'+esc(nm(b[0]))+' ⟷ '+esc(nm(b[1]))+'</span><button class="x" data-k="'+k+'" aria-label="Remove rule">×</button></li>').join(''):'<li class="muted">No rules yet — anyone can get anyone.</li>';
-  $('#oRows').innerHTML=A.people.map(p=>'<tr><td>'+esc(p.name)+'</td><td>'+esc(p.email)+'</td><td>'+p.wishes+'</td><td style="text-align:right;white-space:nowrap">'+(p.reset?'<span class="small muted">reset</span>':'<button class="btn ghost rp" data-id="'+esc(p.id)+'" style="min-height:36px;padding:0 12px;font-size:14px">Reset passcode</button>')+' <button class="x rm" data-id="'+esc(p.id)+'" aria-label="Remove '+esc(p.name)+'">×</button></td></tr>').join('')||'<tr><td colspan="4" class="muted">Nobody yet.</td></tr>';
+  $('#oRows').innerHTML=A.people.map(p=>'<tr><td>'+esc(p.name)+'</td><td>'+esc(p.email)+'</td><td>'+p.wishes+'</td><td>'+(p.mail?({sent:'Sent ✓',failed:'<span style="color:var(--berry)">Failed</span>',pending:'Not sent'}[p.mail]||'')+(A.mailOn?' <button class="btn ghost em1" data-id="'+esc(p.id)+'" style="min-height:36px;padding:0 10px;font-size:13px">Resend</button>':''):'—')+'</td><td style="text-align:right;white-space:nowrap">'+(p.reset?'<span class="small muted">reset</span>':'<button class="btn ghost rp" data-id="'+esc(p.id)+'" style="min-height:36px;padding:0 12px;font-size:14px">Reset passcode</button>')+' <button class="x rm" data-id="'+esc(p.id)+'" aria-label="Remove '+esc(p.name)+'">×</button></td></tr>').join('')||'<tr><td colspan="5" class="muted">Nobody yet.</td></tr>';
 }
 async function loadAdmin(){
   if(!adminKey){A=null;renderOrg();return}
@@ -267,7 +270,7 @@ $('#orgLink').addEventListener('click',e=>{e.preventDefault();location.hash='org
 $('#keyForm').addEventListener('submit',e=>{e.preventDefault();adminKey=$('#oKey').value;try{localStorage.setItem('ss_admin',adminKey)}catch{}$('#oKey').value='';loadAdmin()});
 $('#oLock').addEventListener('click',()=>{adminKey='';A=null;try{localStorage.removeItem('ss_admin')}catch{}history.replaceState(null,'',location.pathname);renderOrg()});
 $('#oSave').addEventListener('click',async()=>{try{await api('admin/settings','PUT',{budget:$('#oBudget').value,date:$('#oDate').value},true);toast('Details saved.');refresh()}catch(e){toast(e.message)}});
-arm($('#oDraw'),'Click again to draw',async()=>{busy=true;renderOrg();try{await api('admin/draw','POST',{},true);opened=false;toast('Names drawn! Everyone can now unwrap their tag.')}catch(e){toast(e.message)}busy=false;refresh()});
+arm($('#oDraw'),'Click again to draw',async()=>{busy=true;renderOrg();try{const r=await api('admin/draw','POST',{},true);opened=false;toast(r.mailOn?('Names drawn! Emailed '+r.sent+' of '+r.count+(r.failed?' — '+r.failed+' failed, retry below.':'.')):'Names drawn! Everyone can now unwrap their tag.')}catch(e){toast(e.message)}busy=false;refresh()});
 arm($('#oReset'),'Click again to undo',async()=>{try{await api('admin/undo','POST',{},true);toast('Draw undone. Tags are sealed again.')}catch(e){toast(e.message)}refresh()});
 $('#oRows').addEventListener('click',async e=>{
   const b=e.target.closest('.rm,.rp');if(!b)return;
@@ -284,6 +287,12 @@ $('#bForm').addEventListener('submit',e=>{e.preventDefault();const a=$('#bA').va
   if(A.blocks.some(x=>(x[0]===a&&x[1]===b)||(x[0]===b&&x[1]===a))){toast('That rule is already there.');return}
   $('#bB').value='';saveBlocks([...A.blocks,[a,b]])});
 $('#bList').addEventListener('click',e=>{const b=e.target.closest('.x');if(!b)return;const l=A.blocks.slice();l.splice(+b.dataset.k,1);saveBlocks(l)});
+async function sendMail(body,btn){if(btn){btn.disabled=true;btn.dataset.t=btn.textContent;btn.textContent='Sending…'}
+  try{const r=await api('admin/email','POST',body,true);toast(r.sent+' sent'+(r.failed?', '+r.failed+' failed':'')+'.')}catch(e){toast(e.message)}
+  if(btn&&btn.isConnected){btn.disabled=false;btn.textContent=btn.dataset.t}refresh()}
+$('#mRetry').addEventListener('click',e=>sendMail({only:'unsent'},e.currentTarget));
+arm($('#mAll'),'Click again to email all',()=>sendMail({},$('#mAll')));
+$('#oRows').addEventListener('click',e=>{const b=e.target.closest('.em1');if(b)sendMail({id:b.dataset.id},b)});
 window.addEventListener('hashchange',renderOrg);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
 setInterval(()=>{if(!document.hidden)refresh()},30000);

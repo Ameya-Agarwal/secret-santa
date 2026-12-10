@@ -1,5 +1,6 @@
 // Secret Santa API — Cloudflare Pages Function backed by D1 (binding name: DB)
 // Env: ADMIN_KEY (secret) unlocks the organiser endpoints.
+// Optional: MAIL_WEBHOOK_URL + MAIL_WEBHOOK_SECRET (Google Apps Script in apps-script/Code.gs) to email matches.
 
 const SESSION_DAYS = 60;
 const MAX_FAILS = 10, LOCK_MS = 15 * 60 * 1000;
@@ -17,6 +18,7 @@ async function ensureSchema(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS assignments (giver TEXT PRIMARY KEY, receiver TEXT NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL)`),
   ]);
+  try { await db.prepare('ALTER TABLE assignments ADD COLUMN mailed INTEGER NOT NULL DEFAULT 0').run(); } catch { /* already there */ }
   schemaReady = true;
 }
 
@@ -91,6 +93,68 @@ function makeDraw(ids, blocks) {
     return false;
   };
   return go(0) ? out : null;
+}
+
+const mailOn = env => !!(env.MAIL_WEBHOOK_URL && env.MAIL_WEBHOOK_SECRET);
+async function sendEmail(env, { to, subject, text, html }) {
+  if (!mailOn(env) || !to) return false;
+  try {
+    const res = await fetch(env.MAIL_WEBHOOK_URL, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ secret: env.MAIL_WEBHOOK_SECRET, to, subject, text, html }),
+    });
+    const out = await res.json().catch(() => null);
+    const ok = res.ok && !!out && out.ok === true;
+    if (!ok) console.error('Email failed:', res.status, JSON.stringify(out));
+    return ok;
+  } catch (e) { console.error('Email failed:', e); return false; }
+}
+const h = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function prettyDate(d) {
+  if (!d) return '';
+  const [y, m, dd] = d.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, dd)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+function matchEmail(giver, receiver, settings, siteUrl) {
+  const wish = JSON.parse(receiver.wish || '[]');
+  const extras = [settings.budget && 'Budget: ' + settings.budget, settings.date && 'Exchange: ' + prettyDate(settings.date)].filter(Boolean);
+  const text = [
+    `Hi ${giver.name},`, '',
+    `You are Secret Santa for: ${receiver.name} (${receiver.email})`, '',
+    'Their wishlist:', ...(wish.length ? wish.map(i => '- ' + i.text + (i.link ? ' (' + i.link + ')' : '')) : ['(nothing yet — check the site later, it updates live)']),
+    '', ...extras, extras.length ? '' : null,
+    `See it any time: ${siteUrl}`, '', "Keep it secret! 🎁",
+  ].filter(l => l !== null).join('\n');
+  const html = `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#14231d">
+<div style="background:#0f3b2e;color:#fff;padding:22px 26px;border-radius:14px 14px 0 0"><div style="font-size:22px;font-family:Georgia,serif">Secret Santa</div></div>
+<div style="background:#d9b88a;color:#2b1d0e;padding:22px 26px;border-radius:0 0 14px 14px">
+<p style="margin:0 0 6px">Hi ${h(giver.name)}, you are Secret Santa for</p>
+<div style="font-size:28px;font-family:Georgia,serif;margin:4px 0">${h(receiver.name)}</div>
+<div style="font-size:14px;margin-bottom:14px">${h(receiver.email)}</div>
+<div style="border-top:1.5px dashed #2b1d0e66;padding-top:10px"><strong style="font-size:13px">Their wishlist</strong>
+<ul style="margin:6px 0 0;padding-left:20px">${wish.length ? wish.map(i => '<li>' + h(i.text) + (i.link ? ' — <a href="' + h(i.link) + '" style="color:#7a0619">link</a>' : '') + '</li>').join('') : '<li>Nothing yet — the site always shows their latest list.</li>'}</ul></div>
+${extras.length ? '<p style="margin:14px 0 0;font-size:14px">' + extras.map(h).join(' &middot; ') + '</p>' : ''}
+<p style="margin:18px 0 0"><a href="${h(siteUrl)}" style="background:#c8102e;color:#fff;padding:10px 18px;border-radius:999px;text-decoration:none;font-weight:bold">Open Secret Santa</a></p>
+</div><p style="font-size:12px;color:#5b6b64;text-align:center">Keep it secret!</p></div>`;
+  return { to: giver.email, subject: '🎁 Your Secret Santa match', text, html };
+}
+// Emails each giver in `givers` (ids) their match; 5 at a time. Returns { sent, failed }.
+async function emailMatches(env, db, givers, siteUrl) {
+  if (!mailOn(env) || !givers.length) return { sent: 0, failed: 0 };
+  const settings = await getSettings(db);
+  const { results } = await db.prepare('SELECT a.giver, g.name gn, g.email ge, r.name rn, r.email re, r.wish rw FROM assignments a JOIN users g ON g.id = a.giver JOIN users r ON r.id = a.receiver').all();
+  const rows = results.filter(r => givers.includes(r.giver));
+  let sent = 0, failed = 0, i = 0;
+  const worker = async () => {
+    while (i < rows.length) {
+      const r = rows[i++];
+      const ok = await sendEmail(env, matchEmail({ name: r.gn, email: r.ge }, { name: r.rn, email: r.re, wish: r.rw }, settings, siteUrl));
+      await db.prepare('UPDATE assignments SET mailed = ? WHERE giver = ?').bind(ok ? 1 : 2, r.giver).run();
+      ok ? sent++ : failed++;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(5, rows.length) }, worker));
+  return { sent, failed };
 }
 
 function staleInfo(settings, userIds) {
@@ -191,6 +255,7 @@ export async function onRequest({ request, env, params }) {
 }
 
 async function admin(route, method, body, request, env, db) {
+  const siteUrl = new URL(request.url).origin;
   if (!env.ADMIN_KEY) return err('ADMIN_KEY is not set in Cloudflare.', 500);
   if (!safeEqual(request.headers.get('x-admin-key') || '', env.ADMIN_KEY)) return err('Wrong organiser key.', 403);
 
@@ -200,9 +265,11 @@ async function admin(route, method, body, request, env, db) {
   };
 
   if (route === 'admin' && method === 'GET') {
-    const [users, settings] = await Promise.all([loadAll(), getSettings(db)]);
+    const [users, settings, { results: mails }] = await Promise.all([loadAll(), getSettings(db), db.prepare('SELECT giver, mailed FROM assignments').all()]);
+    const mailed = Object.fromEntries(mails.map(m => [m.giver, m.mailed]));
     return json({
-      people: users.map(u => ({ id: u.id, name: u.name, email: u.email, wishes: JSON.parse(u.wish).length, reset: !!u.reset })),
+      mailOn: mailOn(env),
+      people: users.map(u => ({ id: u.id, name: u.name, email: u.email, wishes: JSON.parse(u.wish).length, reset: !!u.reset, mail: settings.drawn ? ['pending', 'sent', 'failed'][mailed[u.id] ?? 0] : null })),
       game: { budget: settings.budget, date: settings.date, drawn: settings.drawn },
       blocks: settings.blocks.filter(([a, b]) => users.some(u => u.id === a) && users.some(u => u.id === b)),
       ...staleInfo(settings, users.map(u => u.id)),
@@ -238,12 +305,25 @@ async function admin(route, method, body, request, env, db) {
     for (const [g, r] of pairs) stmts.push(db.prepare('INSERT INTO assignments (giver, receiver) VALUES (?, ?)').bind(g, r));
     stmts.push(setSetting(db, 'drawn', '1'), setSetting(db, 'ids', JSON.stringify(ids)));
     await db.batch(stmts);
-    return json({ ok: true, count: ids.length });
+    const mail = await emailMatches(env, db, ids, siteUrl);
+    return json({ ok: true, count: ids.length, mailOn: mailOn(env), ...mail });
   }
 
   if (route === 'admin/undo' && method === 'POST') {
     await db.batch([db.prepare('DELETE FROM assignments'), setSetting(db, 'drawn', '0'), setSetting(db, 'ids', '[]')]);
     return json({ ok: true });
+  }
+
+  if (route === 'admin/email' && method === 'POST') {
+    if (!mailOn(env)) return err('Emails are not set up yet (MAIL_WEBHOOK_URL and MAIL_WEBHOOK_SECRET).');
+    const { drawn } = await getSettings(db);
+    if (!drawn) return err('Draw names first.');
+    let q = 'SELECT giver FROM assignments';
+    if (body.only === 'unsent') q += ' WHERE mailed != 1';
+    else if (body.id) q += ' WHERE giver = ?';
+    const st = body.id && body.only !== 'unsent' ? db.prepare(q).bind(String(body.id)) : db.prepare(q);
+    const givers = (await st.all()).results.map(r => r.giver);
+    return json({ ok: true, ...(await emailMatches(env, db, givers, siteUrl)) });
   }
 
   const m = route.match(/^admin\/person\/([a-f0-9]{24})(\/reset)?$/);
