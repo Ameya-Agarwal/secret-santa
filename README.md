@@ -1,0 +1,45 @@
+# Secret Santa
+
+A small Secret Santa site for Cloudflare Pages.
+
+- People log in with **email + a passcode** they choose the first time.
+- Everyone writes a **wishlist** and can see everyone else's.
+- The organiser presses **Draw names**. Each person then unwraps a gift tag showing who they're buying for (name, email, live wishlist). Nobody draws themselves, and nobody but the giver can see a pairing through the site.
+- The organiser's desk (footer → *Organiser*) is unlocked with a secret key. From there you can set the budget and date, remove people, reset forgotten passcodes, and undo or redo the draw.
+
+## Layout
+
+```
+public/index.html              the whole frontend
+functions/api/[[route]].js     the API (Pages Function + D1)
+```
+
+The database tables are created automatically on the first request, so you don't need to run a migration.
+
+## Deploy on Cloudflare (one-time, about 5 minutes)
+
+1. **Create the database.** In the Cloudflare dashboard, go to **Storage & Databases → D1 → Create database** and name it `secret-santa`.
+2. **Create the Pages project.** Go to **Workers & Pages → Create → Pages → Connect to Git** and pick this repo.
+   - Framework preset: **None**
+   - Build command: *(leave empty)*
+   - Build output directory: `public`
+   - Then **Save and Deploy**.
+3. **Bind the database.** In the project, go to **Settings → Bindings → Add → D1 database**. Set the variable name to `DB` (it must be exactly `DB`) and pick `secret-santa`.
+4. **Set the organiser key.** In **Settings → Variables and Secrets → Add**, set the type to **Secret**, the name to `ADMIN_KEY`, and the value to a long password only you know.
+5. **Redeploy** (Deployments → latest → *Retry deployment*) so steps 3 and 4 take effect.
+6. Open `https://<project>.pages.dev`, join with your own email, then click **Organiser** at the bottom and enter your key.
+
+Every push to `main` redeploys automatically.
+
+## Run locally
+
+```bash
+npm install
+npm run dev        # http://localhost:8788, organiser key: dev-key
+```
+
+## Notes
+
+- No emails are sent. People see their match when they log in. Share the link yourself.
+- Anyone with access to the D1 database in your Cloudflare account could look up the pairs, so keep that access to yourself.
+- Passcodes are hashed (PBKDF2-SHA256). Ten wrong tries locks that email for 15 minutes.

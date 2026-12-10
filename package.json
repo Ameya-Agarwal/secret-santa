@@ -1,0 +1,10 @@
+{
+  "name": "secret-santa",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler pages dev public --d1 DB --binding ADMIN_KEY=dev-key"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
